@@ -18,3 +18,7 @@ silence-percentage : 95
 # Keyboard Layout:
 # auto (detect via setxkbmap on X11), us, de, de-nodeadkeys
 keyboard-layout : auto
+
+# Audio Input (macOS only):
+# AVFoundation device name or index, see: ffmpeg -f avfoundation -list_devices true -i ""
+audio-device : default

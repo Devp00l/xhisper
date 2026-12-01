@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # xhisper v1.0
-# Dictate anywhere in Linux. Transcription at your cursor.
+# Dictate anywhere in Linux and macOS. Transcription at your cursor.
 # - Transcription via Groq Whisper
 
 # Configuration (see default_xhisperrc or ~/.config/xhisper/xhisperrc):
@@ -12,12 +12,26 @@
 # - non-ascii-initial-delay : sleep after first non-ASCII paste (seconds)
 # - non-ascii-default-delay : sleep after subsequent non-ASCII pastes (seconds)
 # - keyboard-layout : auto (default), us, de, de-nodeadkeys
+# - audio-device : (macOS) AVFoundation audio input, name or index (default: system default)
 
-# Requirements:
+# Requirements (Linux):
 # - pipewire, pipewire-utils (audio)
 # - wl-clipboard (Wayland) or xclip (X11) for clipboard
 # - jq, curl, ffmpeg (processing)
 # - make to build, sudo make install to install
+#
+# Requirements (macOS):
+# - ffmpeg (audio + processing, e.g. via Homebrew), jq, curl
+# - Xcode Command Line Tools to build, sudo make install to install
+# - Accessibility + Microphone permission for the app that launches xhisper
+
+OS="$(uname -s)"
+
+if [ "$OS" = "Darwin" ]; then
+  # Hotkey daemons (skhd, Hammerspoon, ...) often run with a minimal PATH
+  # Also add the script's own directory so xhispertool is found next to it
+  export PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd):/opt/homebrew/bin:/usr/local/bin:$PATH"
+fi
 
 [ -f "$HOME/.env" ] && source "$HOME/.env"
 
@@ -64,7 +78,11 @@ fi
 
 RECORDING="/tmp/xhisper.wav"
 LOGFILE="/tmp/xhisper.log"
-PROCESS_PATTERN="pw-record.*$RECORDING"
+if [ "$OS" = "Darwin" ]; then
+  PROCESS_PATTERN="ffmpeg.*avfoundation.*$RECORDING"
+else
+  PROCESS_PATTERN="pw-record.*$RECORDING"
+fi
 
 # Default configuration
 long_recording_threshold=1000
@@ -74,6 +92,7 @@ silence_percentage=95
 non_ascii_initial_delay=0.1
 non_ascii_default_delay=0.025
 keyboard_layout=auto
+audio_device="default"
 
 CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/xhisper/xhisperrc"
 
@@ -95,6 +114,7 @@ if [ -f "$CONFIG_FILE" ]; then
       non-ascii-initial-delay) non_ascii_initial_delay="$value" ;;
       non-ascii-default-delay) non_ascii_default_delay="$value" ;;
       keyboard-layout) keyboard_layout="$value" ;;
+      audio-device) audio_device="$value" ;;
     esac
   done < "$CONFIG_FILE"
 fi
@@ -116,8 +136,13 @@ if [ "$keyboard_layout" = "auto" ]; then
 fi
 export XHISPER_LAYOUT="$keyboard_layout"
 
-# Auto-start daemon if not running
-if ! pgrep -x xhispertoold > /dev/null; then
+if [ -z "$GROQ_API_KEY" ]; then
+  echo "Error: GROQ_API_KEY not set. Add 'GROQ_API_KEY=<your_API_key>' to ~/.env" >&2
+  exit 1
+fi
+
+# Auto-start daemon if not running (Linux only, macOS needs no daemon)
+if [ "$OS" != "Darwin" ] && ! pgrep -x xhispertoold > /dev/null; then
     "$XHISPERTOOLD" 2>> /tmp/xhispertoold.log &
     sleep 1  # Give daemon time to start
 
@@ -138,8 +163,10 @@ if ! command -v "$XHISPERTOOL" &> /dev/null; then
     exit 1
 fi
 
-# Detect clipboard tool
-if command -v wl-copy &> /dev/null; then
+# Detect clipboard tool (macOS types Unicode directly, no clipboard needed)
+if [ "$OS" = "Darwin" ]; then
+    :
+elif command -v wl-copy &> /dev/null; then
     CLIP_COPY="wl-copy"
     CLIP_PASTE="wl-paste"
 elif command -v xclip &> /dev/null; then
@@ -159,6 +186,12 @@ press_wrap_key() {
 paste() {
   local text="$1"
   press_wrap_key
+  if [ "$OS" = "Darwin" ]; then
+    # Types any Unicode text directly, independent of keyboard layout
+    "$XHISPERTOOL" typestr "$text"
+    press_wrap_key
+    return
+  fi
   # Type character by character
   # Use xhispertool type for ASCII (32-126), clipboard+paste for Unicode
   for ((i=0; i<${#text}; i++)); do
@@ -184,9 +217,33 @@ paste() {
 
 delete_n_chars() {
   local n="$1"
+  if [ "$OS" = "Darwin" ]; then
+    "$XHISPERTOOL" backspace "$n"
+    return
+  fi
   for ((i=0; i<n; i++)); do
     "$XHISPERTOOL" backspace
   done
+}
+
+# Current time in nanoseconds (BSD date on macOS has no %N)
+now_ns() {
+  if [ "$OS" = "Darwin" ]; then
+    perl -MTime::HiRes=time -e 'printf "%.0f\n", time * 1e9'
+  else
+    date +%s%N
+  fi
+}
+
+record() {
+  if [ "$OS" = "Darwin" ]; then
+    local input="$audio_device"
+    [[ "$input" == :* ]] || input=":$input"
+    ffmpeg -nostdin -hide_banner -loglevel error -y \
+      -f avfoundation -i "$input" -ac 1 -ar 16000 "$RECORDING" 2>> "$LOGFILE"
+  else
+    pw-record --channels=1 --rate=16000 "$RECORDING"
+  fi
 }
 
 get_duration() {
@@ -216,7 +273,7 @@ logging_end_and_write_to_logfile() {
   local result="$2"
   local logging_start="$3"
 
-  local logging_end=$(date +%s%N)
+  local logging_end=$(now_ns)
   local time=$(echo "scale=3; ($logging_end - $logging_start) / 1000000000" | bc)
 
   echo "=== $title ===" >> "$LOGFILE"
@@ -226,19 +283,26 @@ logging_end_and_write_to_logfile() {
 
 transcribe() {
   local recording="$1"
-  local logging_start=$(date +%s%N)
+  local logging_start=$(now_ns)
 
   # Use large model for longer recordings, turbo for short ones
   local is_long_recording=$(echo "$(get_duration "$recording") > $long_recording_threshold" | bc -l)
   local model=$([[ $is_long_recording -eq 1 ]] && echo "whisper-large-v3" || echo "whisper-large-v3-turbo")
 
-  local transcription=$(curl -s -X POST "https://api.groq.com/openai/v1/audio/transcriptions" \
+  local response=$(curl -s -X POST "https://api.groq.com/openai/v1/audio/transcriptions" \
     -H "Authorization: Bearer $GROQ_API_KEY" \
     -H "Content-Type: multipart/form-data" \
     -F "file=@$recording" \
     -F "model=$model" \
-    -F "prompt=$transcription_prompt" \
-    | jq -r '.text' | sed 's/^ //') # Transcription always returns a leading space, so remove it via sed
+    -F "prompt=$transcription_prompt")
+  # Transcription always returns a leading space, so remove it via sed
+  local transcription=$(echo "$response" | jq -r '.text // empty' 2>/dev/null | sed 's/^ //')
+
+  if [ -z "$transcription" ]; then
+    local error=$(echo "$response" | jq -r '.error.message // empty' 2>/dev/null)
+    logging_end_and_write_to_logfile "Transcription failed" "${error:-$response}" "$logging_start"
+    return 1
+  fi
 
   logging_end_and_write_to_logfile "Transcription" "$transcription" "$logging_start"
 
@@ -254,6 +318,11 @@ transcribe() {
 # Find recording process, if so then kill
 if pgrep -f "$PROCESS_PATTERN" > /dev/null; then
   pkill -f "$PROCESS_PATTERN"; sleep 0.2 # Buffer for flush
+  # Wait (up to 2s) until the recorder has finalized the file
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    pgrep -f "$PROCESS_PATTERN" > /dev/null || break
+    sleep 0.2
+  done
   delete_n_chars 14 # "(recording...)"
 
   # Check if recording is silent
@@ -267,7 +336,17 @@ if pgrep -f "$PROCESS_PATTERN" > /dev/null; then
 
   paste "(transcribing...)"
   TRANSCRIPTION=$(transcribe "$RECORDING")
+  TRANSCRIBE_STATUS=$?
   delete_n_chars 17 # "(transcribing...)"
+
+  if [ "$TRANSCRIBE_STATUS" -ne 0 ]; then
+    paste "(transcription failed)"
+    sleep 1
+    delete_n_chars 22 # "(transcription failed)"
+    rm -f "$RECORDING"
+    echo "Error: transcription failed, see 'xhisper --log'" >&2
+    exit 1
+  fi
 
   paste "$TRANSCRIPTION"
 
@@ -276,5 +355,5 @@ else
   # No recording running, so start
   sleep 0.2
   paste "(recording...)"
-  pw-record --channels=1 --rate=16000 "$RECORDING"
+  record || true # Recorder exits non-zero when stopped via signal
 fi

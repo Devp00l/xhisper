@@ -4,9 +4,11 @@
   <br><br>
 </div>
 
-Dictation at cursor for Linux.
+Dictation at cursor for Linux and macOS.
 
 ## Installation
+
+> On macOS, see [macOS](#macos) below.
 
 ### Dependencies
 
@@ -130,6 +132,59 @@ gsettings set $custom_kbd:$kbd_path command "$action"
 
 ---
 
+## macOS
+
+On macOS, xhisper records via ffmpeg (AVFoundation) and types through CoreGraphics key events. Text is typed as Unicode, so umlauts, accents and emoji work with any keyboard layout. No daemon, no clipboard and no input switch key are needed.
+
+1. **Install dependencies** ([Homebrew](https://brew.sh)) and the Xcode Command Line Tools:
+```sh
+brew install ffmpeg jq
+xcode-select --install
+```
+
+2. **Get a Groq API key** from [console.groq.com](https://console.groq.com) and add it to `~/.env`:
+```sh
+GROQ_API_KEY=<your_API_key>
+```
+
+3. **Build and install:**
+```sh
+git clone --depth 1 https://github.com/imaginalnika/xhisper.git
+cd xhisper && make
+sudo make install
+```
+
+4. **Bind `xhisper` to a key:**
+
+<details>
+<summary>skhd</summary>
+
+```
+cmd + shift - d : /usr/local/bin/xhisper
+```
+</details>
+
+<details>
+<summary>Hammerspoon</summary>
+
+```lua
+hs.hotkey.bind({"cmd", "shift"}, "D", function()
+  hs.task.new("/usr/local/bin/xhisper", nil):start()
+end)
+```
+</details>
+
+5. **Grant permissions** to the app that launches xhisper (skhd, Hammerspoon, Terminal, ...) in *System Settings → Privacy & Security*:
+   - **Accessibility**: required to type text. Without it, key events are silently dropped.
+   - **Microphone**: macOS asks on the first recording.
+
+**Microphone selection:** xhisper uses the system default input. To use another device, list the available ones and set `audio-device` in your config (name or index):
+```sh
+ffmpeg -f avfoundation -list_devices true -i ""
+```
+
+---
+
 ## Usage
 
 Simply run `xhisper` twice (via your favorite keybinding):
@@ -171,12 +226,12 @@ cp default_xhisperrc ~/.config/xhisper/xhisperrc
 
 ## Troubleshooting
 
-**Terminal Applications**: Clipboard paste uses Ctrl+V, which doesn't work in terminal emulators (they require Ctrl+Shift+V). Temporary workaround is to remap Ctrl+V to paste in your terminal emulator's settings. Note that *this limitation only affects international/Unicode characters*. ASCII characters (a-z, A-Z, 0-9, punctuation) are typed directly and doesn't care whether terminal or not.
+**Terminal Applications (Linux)**: Clipboard paste uses Ctrl+V, which doesn't work in terminal emulators (they require Ctrl+Shift+V). Temporary workaround is to remap Ctrl+V to paste in your terminal emulator's settings. Note that *this limitation only affects international/Unicode characters*. ASCII characters (a-z, A-Z, 0-9, punctuation) are typed directly and doesn't care whether terminal or not.
 
 **Non-ASCII Transcription**: Increase non-ascii-*-delay to give the transcription longer timing buffer.
 
 ---
 
 <p align="center">
-  <em>Low complexity dictation for Linux</em>
+  <em>Low complexity dictation for Linux and macOS</em>
 </p>

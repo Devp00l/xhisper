@@ -1,7 +1,12 @@
 /*
- * xhisper - Whisper for Linux
- * Combined daemon and client for text input via uinput
+ * xhisper - Whisper for Linux and macOS
+ * Linux: combined daemon and client for text input via uinput
+ * macOS: standalone client that posts keyboard events via CoreGraphics
  */
+
+#ifdef __APPLE__
+#include "xhispertool_macos.c"
+#else
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -574,3 +579,5 @@ int main(int argc, char *argv[]) {
         return run_client(argc, argv);
     }
 }
+
+#endif /* __APPLE__ */

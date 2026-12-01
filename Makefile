@@ -1,14 +1,24 @@
 # Makefile for xhisper
 
-CC = gcc
+UNAME_S := $(shell uname -s)
+
+CC ?= cc
 CFLAGS = -O2 -Wall -Wextra
 PREFIX = /usr/local
 BINDIR = $(PREFIX)/bin
 
-all: xhispertool test
+ifeq ($(UNAME_S),Darwin)
+LDLIBS = -framework ApplicationServices -framework CoreFoundation
+ALL = xhispertool
+else
+LDLIBS =
+ALL = xhispertool test
+endif
 
-xhispertool: xhispertool.c
-	$(CC) $(CFLAGS) xhispertool.c -o xhispertool
+all: $(ALL)
+
+xhispertool: xhispertool.c xhispertool_macos.c
+	$(CC) $(CFLAGS) xhispertool.c -o xhispertool $(LDLIBS)
 	ln -sf xhispertool xhispertoold
 
 test: test.c
