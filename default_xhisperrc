@@ -5,6 +5,17 @@
 # Transcription Settings:
 long-recording-threshold : 1000
 transcription-prompt     : ""
+# ISO-639-1 code (de, en, ...) or auto. Setting it avoids misdetection on short clips.
+language                 : auto
+
+# Transcription Backend:
+# groq  : Groq API (needs GROQ_API_KEY in ~/.env)
+# local : whisper.cpp whisper-server on this machine, started automatically
+transcription-backend : groq
+local-model           : ~/.local/share/xhisper/models/ggml-large-v3-turbo-q5_0.bin
+local-server          : whisper-server
+local-port            : 8178
+local-threads         : auto
 
 # Paste Timing (seconds):
 non-ascii-initial-delay : 0.15 # Increase this if first character comes out wrong.

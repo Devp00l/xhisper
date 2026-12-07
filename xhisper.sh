@@ -2,7 +2,7 @@
 
 # xhisper v1.0
 # Dictate anywhere in Linux and macOS. Transcription at your cursor.
-# - Transcription via Groq Whisper
+# - Transcription via Groq Whisper API or locally via whisper.cpp (whisper-server)
 
 # Configuration (see default_xhisperrc or ~/.config/xhisper/xhisperrc):
 # - long-recording-threshold : threshold for using large vs turbo model (seconds)
@@ -13,11 +13,18 @@
 # - non-ascii-default-delay : sleep after subsequent non-ASCII pastes (seconds)
 # - keyboard-layout : auto (default), us, de, de-nodeadkeys
 # - audio-device : (macOS) AVFoundation audio input, name or index (default: system default)
+# - transcription-backend : groq (default) or local
+# - language : ISO-639-1 code (e.g. de, en) or auto
+# - local-model : path to a whisper.cpp ggml model (local backend)
+# - local-server : whisper-server binary (local backend)
+# - local-port : port whisper-server listens on, bound to 127.0.0.1 (local backend)
+# - local-threads : CPU threads for whisper-server, auto = whisper.cpp default (local backend)
 
 # Requirements (Linux):
 # - pipewire, pipewire-utils (audio)
 # - wl-clipboard (Wayland) or xclip (X11) for clipboard
 # - jq, curl, ffmpeg (processing)
+# - whisper.cpp (whisper-server) + ggml model for the local backend
 # - make to build, sudo make install to install
 #
 # Requirements (macOS):
@@ -93,6 +100,12 @@ non_ascii_initial_delay=0.1
 non_ascii_default_delay=0.025
 keyboard_layout=auto
 audio_device="default"
+transcription_backend=groq
+language=auto
+local_model="${XDG_DATA_HOME:-$HOME/.local/share}/xhisper/models/ggml-large-v3-turbo-q5_0.bin"
+local_server=whisper-server
+local_port=8178
+local_threads=auto
 
 CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/xhisper/xhisperrc"
 
@@ -115,6 +128,12 @@ if [ -f "$CONFIG_FILE" ]; then
       non-ascii-default-delay) non_ascii_default_delay="$value" ;;
       keyboard-layout) keyboard_layout="$value" ;;
       audio-device) audio_device="$value" ;;
+      transcription-backend) transcription_backend="$value" ;;
+      language) language="$value" ;;
+      local-model) local_model="${value/#\~/$HOME}" ;;
+      local-server) local_server="${value/#\~/$HOME}" ;;
+      local-port) local_port="$value" ;;
+      local-threads) local_threads="$value" ;;
     esac
   done < "$CONFIG_FILE"
 fi
@@ -136,10 +155,31 @@ if [ "$keyboard_layout" = "auto" ]; then
 fi
 export XHISPER_LAYOUT="$keyboard_layout"
 
-if [ -z "$GROQ_API_KEY" ]; then
-  echo "Error: GROQ_API_KEY not set. Add 'GROQ_API_KEY=<your_API_key>' to ~/.env" >&2
-  exit 1
-fi
+LOCAL_URL="http://127.0.0.1:$local_port"
+LOCAL_SERVER_LOG="/tmp/xhisper-whisper-server.log"
+
+case "$transcription_backend" in
+  groq)
+    if [ -z "$GROQ_API_KEY" ]; then
+      echo "Error: GROQ_API_KEY not set. Add 'GROQ_API_KEY=<your_API_key>' to ~/.env" >&2
+      exit 1
+    fi
+    ;;
+  local)
+    if ! command -v "$local_server" &> /dev/null; then
+      echo "Error: whisper-server not found ('$local_server'). Install whisper.cpp or set local-server" >&2
+      exit 1
+    fi
+    if [ ! -f "$local_model" ]; then
+      echo "Error: Whisper model not found at '$local_model'. Run 'make model' or set local-model" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "Error: Unknown transcription-backend '$transcription_backend' (use groq or local)" >&2
+    exit 1
+    ;;
+esac
 
 # Auto-start daemon if not running (Linux only, macOS needs no daemon)
 if [ "$OS" != "Darwin" ] && ! pgrep -x xhispertoold > /dev/null; then
@@ -281,30 +321,89 @@ logging_end_and_write_to_logfile() {
   echo "Time: ${time}s" >> "$LOGFILE"
 }
 
-transcribe() {
+local_server_ready() {
+  curl -s -o /dev/null --max-time 1 "$LOCAL_URL/"
+}
+
+# Start whisper-server in the background if it is not running yet. The model
+# stays loaded, so only the first transcription pays the loading time.
+start_local_server() {
+  local_server_ready && return 0
+  pgrep -f "$local_server.*--port $local_port" > /dev/null && return 0
+
+  local args=(-m "$local_model" --host 127.0.0.1 --port "$local_port")
+  [ "$local_threads" != "auto" ] && args+=(-t "$local_threads")
+  nohup "$local_server" "${args[@]}" >> "$LOCAL_SERVER_LOG" 2>&1 < /dev/null &
+  disown
+}
+
+wait_local_server() {
+  # Loading a large model can take a while on first start
+  for _ in $(seq 1 120); do
+    local_server_ready && return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+transcribe_groq() {
   local recording="$1"
-  local logging_start=$(now_ns)
 
   # Use large model for longer recordings, turbo for short ones
   local is_long_recording=$(echo "$(get_duration "$recording") > $long_recording_threshold" | bc -l)
   local model=$([[ $is_long_recording -eq 1 ]] && echo "whisper-large-v3" || echo "whisper-large-v3-turbo")
 
-  local response=$(curl -s -X POST "https://api.groq.com/openai/v1/audio/transcriptions" \
+  local language_args=()
+  [ "$language" != "auto" ] && language_args=(-F "language=$language")
+
+  curl -s -X POST "https://api.groq.com/openai/v1/audio/transcriptions" \
     -H "Authorization: Bearer $GROQ_API_KEY" \
     -H "Content-Type: multipart/form-data" \
     -F "file=@$recording" \
     -F "model=$model" \
-    -F "prompt=$transcription_prompt")
-  # Transcription always returns a leading space, so remove it via sed
-  local transcription=$(echo "$response" | jq -r '.text // empty' 2>/dev/null | sed 's/^ //')
+    "${language_args[@]}" \
+    --form-string "prompt=$transcription_prompt"
+}
+
+transcribe_local() {
+  local recording="$1"
+
+  start_local_server
+  if ! wait_local_server; then
+    echo '{"error":{"message":"whisper-server did not start, see '"$LOCAL_SERVER_LOG"'"}}'
+    return
+  fi
+
+  curl -s -X POST "$LOCAL_URL/inference" \
+    -F "file=@$recording" \
+    -F "response_format=json" \
+    -F "temperature=0.0" \
+    --form-string "language=$language" \
+    --form-string "prompt=$transcription_prompt"
+}
+
+transcribe() {
+  local recording="$1"
+  local logging_start=$(now_ns)
+
+  local response
+  if [ "$transcription_backend" = "local" ]; then
+    response=$(transcribe_local "$recording")
+  else
+    response=$(transcribe_groq "$recording")
+  fi
+
+  # Whisper returns leading/trailing whitespace and newlines, so join lines and trim
+  local transcription=$(echo "$response" | jq -r '.text // empty' 2>/dev/null \
+    | tr '\n' ' ' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
 
   if [ -z "$transcription" ]; then
-    local error=$(echo "$response" | jq -r '.error.message // empty' 2>/dev/null)
-    logging_end_and_write_to_logfile "Transcription failed" "${error:-$response}" "$logging_start"
+    local error=$(echo "$response" | jq -r '.error | if type == "object" then .message else . end // empty' 2>/dev/null)
+    logging_end_and_write_to_logfile "Transcription failed ($transcription_backend)" "${error:-$response}" "$logging_start"
     return 1
   fi
 
-  logging_end_and_write_to_logfile "Transcription" "$transcription" "$logging_start"
+  logging_end_and_write_to_logfile "Transcription ($transcription_backend)" "$transcription" "$logging_start"
 
   echo "$transcription"
 }
@@ -353,6 +452,8 @@ if pgrep -f "$PROCESS_PATTERN" > /dev/null; then
   rm -f "$RECORDING"
 else
   # No recording running, so start
+  # Warm up the local model while the user is speaking
+  [ "$transcription_backend" = "local" ] && start_local_server
   sleep 0.2
   paste "(recording...)"
   record || true # Recorder exits non-zero when stopped via signal

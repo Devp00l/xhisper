@@ -7,6 +7,11 @@ CFLAGS = -O2 -Wall -Wextra
 PREFIX = /usr/local
 BINDIR = $(PREFIX)/bin
 
+# Local transcription (whisper.cpp)
+MODEL ?= large-v3-turbo-q5_0
+MODEL_DIR ?= $(or $(XDG_DATA_HOME),$(HOME)/.local/share)/xhisper/models
+MODEL_URL = https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$(MODEL).bin
+
 ifeq ($(UNAME_S),Darwin)
 LDLIBS = -framework ApplicationServices -framework CoreFoundation
 ALL = xhispertool
@@ -35,7 +40,11 @@ uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/xhispertool
 	rm -f $(DESTDIR)$(BINDIR)/xhispertoold
 
+model:
+	mkdir -p "$(MODEL_DIR)"
+	curl -L --fail -o "$(MODEL_DIR)/ggml-$(MODEL).bin" "$(MODEL_URL)"
+
 clean:
 	rm -f xhispertool xhispertoold test
 
-.PHONY: all install uninstall clean
+.PHONY: all install uninstall clean model

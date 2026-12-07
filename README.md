@@ -215,6 +215,36 @@ Key chords (like ctrl-space) not available yet.
 
 ---
 
+## Local Transcription
+
+Instead of the Groq API, xhisper can transcribe fully offline with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and Whisper Large V3 Turbo. No API key is needed.
+
+1. **Build whisper.cpp** (provides `whisper-server`):
+```sh
+git clone --depth 1 https://github.com/ggml-org/whisper.cpp.git
+cd whisper.cpp
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF                   # CPU
+# cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_VULKAN=1  # AMD/Intel GPU
+# cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_CUDA=1    # NVIDIA GPU
+cmake --build build -j --target whisper-server
+sudo install -m 755 build/bin/whisper-server /usr/local/bin/
+```
+Vulkan needs `glslc`, `libvulkan-dev` and `spirv-headers` (Debian/Ubuntu package names). When switching options, delete `build/` first, since CMake keeps them cached. On macOS: `brew install whisper-cpp` (uses Metal).
+
+2. **Download the model** (~550 MB, into `~/.local/share/xhisper/models`):
+```sh
+make model                          # large-v3-turbo-q5_0
+make model MODEL=large-v3-turbo     # unquantized, ~1.6 GB
+```
+
+3. **Enable it** in `~/.config/xhisper/xhisperrc`:
+```
+transcription-backend : local
+language              : de
+```
+
+xhisper starts `whisper-server` on `127.0.0.1:8178` when you begin recording, so the model loads while you speak and stays in memory for later runs. Stop it with `pkill whisper-server`. Server output goes to `/tmp/xhisper-whisper-server.log`.
+
 ## Configuration
 
 Configuration is read from `~/.config/xhisper/xhisperrc`:
