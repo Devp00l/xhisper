@@ -29,6 +29,7 @@
 #
 # Requirements (macOS):
 # - ffmpeg (audio + processing, e.g. via Homebrew), jq, curl
+# - brew install whisper.cpp + ggml model for the local backend
 # - Xcode Command Line Tools to build, sudo make install to install
 # - Accessibility + Microphone permission for the app that launches xhisper
 

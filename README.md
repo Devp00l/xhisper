@@ -229,7 +229,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF               
 cmake --build build -j --target whisper-server
 sudo install -m 755 build/bin/whisper-server /usr/local/bin/
 ```
-Vulkan needs `glslc`, `libvulkan-dev` and `spirv-headers` (Debian/Ubuntu package names). When switching options, delete `build/` first, since CMake keeps them cached. On macOS: `brew install whisper-cpp` (uses Metal).
+Vulkan needs `glslc`, `libvulkan-dev` and `spirv-headers` (Debian/Ubuntu package names). When switching options, delete `build/` first, since CMake keeps them cached. On macOS skip the build and run `brew install whisper.cpp` instead; it ships `whisper-server` with Metal GPU support. The first start compiles the Metal shaders and takes ~20 s, later starts are fast.
 
 2. **Download the model** (~550 MB, into `~/.local/share/xhisper/models`):
 ```sh
